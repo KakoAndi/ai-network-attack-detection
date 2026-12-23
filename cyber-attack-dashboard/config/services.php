@@ -15,6 +15,7 @@ return [
     */
 'fastapi' => [
     'url' => env('FASTAPI_URL', 'http://127.0.0.1:8000'),
+    'webhook_token' => env('WEBHOOK_TOKEN'),
 ],
     'postmark' => [
         'key' => env('POSTMARK_API_KEY'),

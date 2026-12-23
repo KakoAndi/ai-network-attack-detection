@@ -11,6 +11,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
+    // Vercel meneruskan request lewat proxy HTTPS
+    $middleware->trustProxies(at: '*');
     $middleware->validateCsrfTokens(except: [
         'webhook/live-traffic', // Hapus prefix 'api/' jika ditaruh di routes/web.php
     ]);

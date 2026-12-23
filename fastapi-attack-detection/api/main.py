@@ -20,12 +20,13 @@ Cara menjalankan:
 """
 import requests
 import os
+import hmac
 import json
 import time
 import logging
 import numpy as np
 import joblib
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, validator
@@ -108,7 +109,10 @@ METADATA        = None   # Info model (JSON)
 
 # Path folder models — bisa di-override via environment variable
 # Contoh: export MODELS_DIR=/home/user/models
-MODELS_DIR = os.getenv("MODELS_DIR", "./models")
+MODELS_DIR = os.getenv(
+    "MODELS_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models"),
+)
 
 # ============================================================
 # SEVERITY COLOR MAP — untuk tampilan UI
@@ -126,8 +130,7 @@ SEVERITY_COLORS = {
 # ============================================================
 # STARTUP EVENT — Load semua model saat server pertama jalan
 # ============================================================
-@app.on_event("startup")
-async def load_models():
+def load_models():
     """
     Load semua artefak ML saat server startup.
     Hanya dilakukan SEKALI untuk efisiensi memori.
@@ -181,8 +184,14 @@ async def load_models():
 
         # 5. Load metadata (JSON)
         logger.info("   [5/5] Loading model_metadata.json...")
-        with open(os.path.join(MODELS_DIR, "model_metadata.json"), "r") as f:
+        with open(os.path.join(MODELS_DIR, "model_metadata.json"), "r", encoding="utf-8") as f:
             METADATA = json.load(f)
+
+        # Label "Web Attack" di dataset asli mengandung karakter rusak (U+FFFD)
+        LABEL_ENCODER.classes_ = np.array(
+            [c.replace("\ufffd", "-") for c in LABEL_ENCODER.classes_], dtype=object
+        )
+        METADATA["classes"] = list(LABEL_ENCODER.classes_)
 
         # Log ringkasan model yang dimuat
         logger.info("=" * 60)
@@ -198,6 +207,10 @@ async def load_models():
     except Exception as e:
         logger.error(f"❌ Gagal load model: {e}")
         raise  # Re-raise agar error terlihat di log
+
+
+# Dimuat saat import agar siap juga di lingkungan serverless (Vercel)
+load_models()
 
 
 # ============================================================
@@ -247,6 +260,18 @@ class NetworkTrafficInput(BaseModel):
     flow_packets_per_s: float    = Field(0.0, ge=0, description="Total paket per detik", example=16.757)
     fwd_packets_per_s: float     = Field(0.0, ge=0, description="Paket forward per detik")
     bwd_packets_per_s: float     = Field(0.0, ge=0, description="Paket backward per detik")
+
+    # ===== FITUR TAMBAHAN YANG DIPAKAI MODEL =====
+    bwd_packet_length_max: float  = Field(0.0, ge=0, description="Panjang paket backward terbesar")
+    bwd_packet_length_min: float  = Field(0.0, ge=0, description="Panjang paket backward terkecil")
+    bwd_packet_length_mean: float = Field(0.0, ge=0, description="Rata-rata panjang paket backward")
+    bwd_packet_length_std: float  = Field(0.0, ge=0, description="Standar deviasi panjang paket backward")
+    fwd_iat_total: float = Field(0.0, description="Total IAT forward")
+    fwd_iat_max: float   = Field(0.0, description="IAT forward maksimum")
+    bwd_iat_max: float   = Field(0.0, description="IAT backward maksimum")
+
+    # Bukan fitur model, hanya diteruskan ke dashboard
+    destination_port: int = Field(80, ge=0, le=65535, description="Port tujuan")
 
     # ===== INTER-ARRIVAL TIME (IAT) =====
     # Waktu antar kedatangan paket — penting untuk deteksi Bot dan Slowloris
@@ -407,6 +432,13 @@ FIELD_TO_FEATURE_MAP = {
     "act_data_pkt_fwd":                "act_data_pkt_fwd",
     "min_seg_size_forward":            "min_seg_size_forward",
     "down_up_ratio":                   "Down/Up Ratio",
+    "bwd_packet_length_max":           "Bwd Packet Length Max",
+    "bwd_packet_length_min":           "Bwd Packet Length Min",
+    "bwd_packet_length_mean":          "Bwd Packet Length Mean",
+    "bwd_packet_length_std":           "Bwd Packet Length Std",
+    "fwd_iat_total":                   "Fwd IAT Total",
+    "fwd_iat_max":                     "Fwd IAT Max",
+    "bwd_iat_max":                     "Bwd IAT Max",
     "active_mean":                     "Active Mean",
     "active_std":                      "Active Std",
     "active_max":                      "Active Max",
@@ -429,9 +461,14 @@ def get_severity(label: str) -> str:
     Priority: pakai metadata dari model jika ada,
     fallback ke hardcoded mapping.
     """
-    # Coba ambil dari metadata dulu
+    # Varian "Web Attack - XSS" dst. memakai severity "Web Attack"
+    if label.startswith("Web Attack"):
+        label = "Web Attack"
+
+    # Coba ambil dari metadata dulu (tidak peka huruf besar/kecil)
     if METADATA and "severity_levels" in METADATA:
-        return METADATA["severity_levels"].get(label, "medium")
+        levels = {k.lower(): v for k, v in METADATA["severity_levels"].items()}
+        return levels.get(label.lower(), "medium")
 
     # Fallback hardcoded mapping
     severity_map = {
@@ -942,7 +979,18 @@ def get_classes():
 
 # Endpoint Webhook Baru untuk menangkap Live Packet Sniffer
 @app.post("/predict/live", tags=["Prediction Summary"])
-def predict_live_traffic(traffic: NetworkTrafficInput):
+def predict_live_traffic(
+    traffic: NetworkTrafficInput,
+    x_webhook_token: Optional[str] = Header(None),
+):
+    # Di Vercel token wajib ada, agar publik tidak bisa mengisi log dashboard
+    token = os.getenv("WEBHOOK_TOKEN", "")
+    if token:
+        if not hmac.compare_digest(token.encode(), (x_webhook_token or "").encode()):
+            raise HTTPException(status_code=401, detail="Token webhook salah")
+    elif os.getenv("VERCEL"):
+        raise HTTPException(status_code=401, detail="WEBHOOK_TOKEN belum diatur")
+
     check_model_loaded()
     
     # 1. Jalankan prediksi AI menggunakan model Random Forest internal
@@ -963,7 +1011,9 @@ def predict_live_traffic(traffic: NetworkTrafficInput):
     }
     
     # 2. Forward/Lemparkan hasil prediksi AI langsung ke Webhook Laravel secara otomatis
-    LARAVEL_WEBHOOK_URL = "http://127.0.0.1:8001/webhook/live-traffic"
+    LARAVEL_WEBHOOK_URL = os.getenv(
+        "LARAVEL_WEBHOOK_URL", "http://127.0.0.1:8001/webhook/live-traffic"
+    )
     
     # Satukan data input sniffer dan hasil prediksi kecerdasan buatan
     payload_to_laravel = {
@@ -973,7 +1023,13 @@ def predict_live_traffic(traffic: NetworkTrafficInput):
     
     try:
         # Tembak API Laravel di port 8001
-        requests.post(LARAVEL_WEBHOOK_URL, json=payload_to_laravel, timeout=1)
+        response = requests.post(
+            LARAVEL_WEBHOOK_URL,
+            json=payload_to_laravel,
+            headers={"X-Webhook-Token": token},
+            timeout=10,
+        )
+        response.raise_for_status()
     except Exception as e:
         logger.error(f"Gagal mengirimkan log live ke Webhook Laravel: {e}")
         

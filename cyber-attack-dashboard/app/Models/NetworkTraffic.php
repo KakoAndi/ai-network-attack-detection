@@ -17,6 +17,10 @@ class NetworkTraffic extends Model
         'severity_level', 
         'is_attack', 
         'raw_features', 
-        'detected_at'
+        'detected_at',
+        'source_ip',
+        'country',
+        'latitude',
+        'longitude',
     ];
 }

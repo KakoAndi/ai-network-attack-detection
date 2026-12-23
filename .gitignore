@@ -13,6 +13,11 @@ __pycache__/
 
 # ML Model Artifacts (Ukurannya terlalu besar untuk GitHub biasa)
 /fastapi-attack-detection/models/*.pkl
+# Model ikut di-commit karena dibutuhkan saat deploy (total ~8,7 MB)
+!/fastapi-attack-detection/models/model.pkl
+!/fastapi-attack-detection/models/scaler.pkl
+!/fastapi-attack-detection/models/label_encoder.pkl
+!/fastapi-attack-detection/models/feature_selector.pkl
 
 # OS System files
 .DS_Store

@@ -1,9 +1,12 @@
+import os
 import time
 import requests
 from scapy.all import sniff, IP, TCP
 
 # URL Webhook FastAPI (Menunjuk ke server uvicorn lokalmu)
-FASTAPI_WEBHOOK_URL = "http://127.0.0.1:8000/predict/live"
+FASTAPI_WEBHOOK_URL = os.getenv("FASTAPI_WEBHOOK_URL", "http://127.0.0.1:8000/predict/live")
+# Harus sama dengan WEBHOOK_TOKEN di server (kosongkan saat lokal)
+WEBHOOK_HEADERS = {"X-Webhook-Token": os.getenv("WEBHOOK_TOKEN", "")}
 
 print("🛡️  Live Packet Sniffer Active... Mengendus traffic jaringan lokal.")
 
@@ -49,8 +52,7 @@ def process_packet(packet):
                     "flow_duration": float(max(duration, 1.0)),
                     "total_fwd_packets": float(flow["fwd_packets"]),
                     "total_bwd_packets": 3.0, # Dummy backward packet karena sniffer ini single-direction
-                    "fwd_packet_length_max": float(max_len),
-                    "bwd_packet_length_std": "45.2", # Dikirim string desimal standar agar aman di validasi laravel
+                    "max_packet_length": float(max_len),
                     "flow_iat_mean": float(avg_iat),
                     "fwd_header_length": int(flow["fwd_packets"] * 20),
                     "packet_length_mean": float(mean_len),
@@ -59,13 +61,15 @@ def process_packet(packet):
                 
                 # Kirim data secara asinkron lewat Webhook ke FastAPI Engine
                 try:
-                    response = requests.post(FASTAPI_WEBHOOK_URL, json=payload, timeout=1)
+                    response = requests.post(FASTAPI_WEBHOOK_URL, json=payload, headers=WEBHOOK_HEADERS, timeout=10)
                     if response.status_code == 200:
                         res_data = response.json()
                         status_label = "🚨 ATTACK" if res_data.get("is_attack") else "🟢 BENIGN"
                         print(f"[{status_label}] Port: {payload['destination_port']} | Conf: {res_data.get('confidence_percent')}")
+                    else:
+                        print(f"[!] API menolak: {response.status_code} {response.text[:200]}")
                 except Exception as e:
-                    pass
+                    print(f"[!] Gagal menghubungi API: {e}")
                 
                 # Reset flow setelah dikirim agar memory tidak bengkak
                 del flow_tracker[flow_key]

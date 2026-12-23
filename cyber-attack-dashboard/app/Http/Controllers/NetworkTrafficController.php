@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\NetworkTraffic;
 use App\Services\CyberAttackDetectionService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Log;
 
 class NetworkTrafficController extends Controller
@@ -30,7 +31,14 @@ class NetworkTrafficController extends Controller
             ->orderByDesc('value')
             ->get();
 
-        $hourlyTraffic = NetworkTraffic::selectRaw('DATE_FORMAT(detected_at, "%H:00") as hour, count(*) as total, sum(is_attack) as attacks')
+        // Fungsi format jam berbeda di tiap database
+        $hour = match (NetworkTraffic::query()->getConnection()->getDriverName()) {
+            'pgsql' => "to_char(detected_at, 'HH24:00')",
+            'sqlite' => "strftime('%H:00', detected_at)",
+            default => "DATE_FORMAT(detected_at, '%H:00')",
+        };
+
+        $hourlyTraffic = NetworkTraffic::selectRaw("{$hour} as hour, count(*) as total, sum(case when is_attack then 1 else 0 end) as attacks")
             ->where('detected_at', '>=', now()->subDay())
             ->groupBy('hour')
             ->orderBy('hour')
@@ -94,7 +102,7 @@ class NetworkTrafficController extends Controller
             'flow_iat_std' => 0.0, 'flow_iat_max' => 0.0, 'flow_iat_min' => 0.0,
             'fwd_iat_mean' => 0.0, 'fwd_iat_std' => 0.0, 'bwd_iat_mean' => 0.0, 'bwd_iat_std' => 0.0,
             'packet_length_mean' => (float) $validated['packet_length_mean'],
-            'packet_length_std' => $cleanBwdStd, 'min_packet_length' => 0.0,
+            'packet_length_std' => $cleanBwdStd, 'bwd_packet_length_std' => $cleanBwdStd, 'min_packet_length' => 0.0,
             'max_packet_length' => (float) $validated['fwd_packet_length_max'],
             'packet_length_variance' => 0.0, 'average_packet_size' => 0.0,
             'avg_fwd_segment_size' => 0.0, 'avg_bwd_segment_size' => 0.0,
@@ -157,7 +165,10 @@ class NetworkTrafficController extends Controller
             ]);
 
             $result['confidence_percent'] = number_format($result['confidence'] * 100, 2) . '%';
-            return redirect()->back()->with('success_prediction', $result);
+            // Hanya simpan yang ditampilkan: session cookie dibatasi 4 KB
+            return redirect()->back()->with('success_prediction', Arr::only($result, [
+                'prediction', 'confidence_percent', 'severity_level', 'is_attack',
+            ]));
         }
 
         return redirect()->back()->with('error', 'Gagal memproses inferensi.');
@@ -168,6 +179,13 @@ class NetworkTrafficController extends Controller
      */
     public function handleLiveWebhook(Request $request)
     {
+        // Tanpa token hanya diizinkan di lingkungan lokal
+        $token = (string) config('services.fastapi.webhook_token');
+        $allowed = $token !== ''
+            ? hash_equals($token, (string) $request->header('X-Webhook-Token'))
+            : app()->environment('local');
+        abort_unless($allowed, 401);
+
         $features = $request->input('features');
         $result = $request->input('result');
 

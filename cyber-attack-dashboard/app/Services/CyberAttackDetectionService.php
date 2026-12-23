@@ -12,7 +12,7 @@ class CyberAttackDetectionService
 
     public function __construct()
     {
-        $this->baseUrl = config('services.fastapi.url');
+        $this->baseUrl = rtrim(config('services.fastapi.url'), '/');
     }
 
     /**
@@ -21,7 +21,7 @@ class CyberAttackDetectionService
     public function predictSingle(array $features): ?array
     {
         try {
-            $response = Http::timeout(10)
+            $response = Http::timeout(25)
                 ->retry(2, 100)
                 ->post("{$this->baseUrl}/predict", $features);
 
@@ -43,7 +43,7 @@ class CyberAttackDetectionService
     public function healthCheck(): bool
     {
         try {
-            $response = Http::timeout(3)->get("{$this->baseUrl}/");
+            $response = Http::timeout(10)->get("{$this->baseUrl}/");
             return $response->successful() && $response->json()['status'] === 'running';
         } catch (Exception $e) {
             return false;
