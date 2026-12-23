@@ -20,6 +20,9 @@
         .leaflet-control-container {
             z-index: 10 !important;
         }
+        .dark-tiles {
+            filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9);
+        }
     </style>
 </head>
 <body class="bg-slate-900 text-slate-100 font-sans">
@@ -253,11 +256,11 @@
         // --- INISIALISASI LEAFLET.JS GEOLOCATION THREAT MAP ---
         const map = L.map('map').setView([25.0, 30.0], 2); // Set view dunia seimbang
 
-        // Load ubin peta dunia bergaya gelap (CartoDB Dark Matter)
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-            subdomains: 'abcd',
-            maxZoom: 20
+        // Ubin OpenStreetMap (tanpa API key), digelapkan lewat CSS .dark-tiles
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+            className: 'dark-tiles',
+            maxZoom: 19
         }).addTo(map);
 
         const attackLocations = @json($attackLocations);
